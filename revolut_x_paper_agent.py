@@ -134,7 +134,7 @@ Antworte AUSSCHLIESSLICH als gültiges JSON-Objekt in diesem Format:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             res = json.loads(resp.read().decode("utf-8"))
             text = res["candidates"][0]["content"]["parts"][0]["text"]
             return json.loads(text), None
