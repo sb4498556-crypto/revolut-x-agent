@@ -122,7 +122,7 @@ Antworte AUSSCHLIESSLICH als gültiges JSON-Objekt in diesem Format:
   "reasoning": "Kurze, klare deutsche Begründung (2-3 Sätze), warum diese Entscheidung heute am sinnvollsten ist."
 }}
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
