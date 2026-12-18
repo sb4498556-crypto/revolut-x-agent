@@ -1,5 +1,5 @@
 {
-  "day": 9,
+  "day": 10,
   "start_date": "2026-12-17",
   "start_eur": 300.0,
   "cash_eur": 300.0,
@@ -11,7 +11,14 @@
     "ADA": 0.0,
     "LINK": 0.0
   },
-  "open_orders": [],
+  "open_orders": [
+    {
+      "side": "BUY",
+      "coin": "LINK",
+      "eur_amount": 50.0,
+      "limit_price": 7.2464
+    }
+  ],
   "benchmark": {
     "BTC": 0.004865165415624131,
     "ETH": 0.06478408902773479
