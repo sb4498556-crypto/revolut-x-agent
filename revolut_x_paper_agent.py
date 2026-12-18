@@ -1,6 +1,8 @@
 import urllib.request
+import urllib.error
 import json
 import os
+import time
 from datetime import datetime
 
 STATE_FILE = "state.json"
@@ -89,14 +91,49 @@ def save_state(state):
         json.dump(state, f, indent=2)
 
 
+def fallback_decision(market, fng, state):
+    """Einfache Notfall-Regel, falls die Gemini-API nicht erreichbar ist."""
+    reserved_cash = sum(o["eur_amount"] for o in state["open_orders"] if o["side"] == "BUY")
+    avail_cash = state["cash_eur"] - reserved_cash
+
+    if avail_cash >= 40.0:
+        # Bei extremer Angst antizyklisch BTC kaufen, sonst den stärksten 7d-Trend-Coin
+        if fng["value"] <= 25 and "BTC" in market:
+            coin = "BTC"
+            reason = (
+                f"Fallback-Regel (KI nicht erreichbar): Fear & Greed ist bei {fng['value']}/100 "
+                f"(Extreme Angst) – antizyklischer Test-Kauf BTC."
+            )
+        else:
+            coin = max(market.items(), key=lambda x: x[1]["change_7d"])[0]
+            trend = market[coin]["change_7d"]
+            reason = (
+                f"Fallback-Regel (KI nicht erreichbar): Stärkster 7-Tage-Trend ist {coin} "
+                f"({trend:+.1f}%) – kleiner Trendfolge-Test-Kauf."
+            )
+        return {
+            "action": "BUY",
+            "coin": coin,
+            "eur_amount": 40.0,
+            "reasoning": reason,
+        }
+
+    return {
+        "action": "HOLD",
+        "coin": None,
+        "eur_amount": 0.0,
+        "reasoning": "Fallback-Regel (KI nicht erreichbar): Nicht genug freies Cash für einen Test-Kauf -> HOLD.",
+    }
+
+
 def ask_gemini_ai(market, fng, state):
-    """Fragt die kostenlose Gemini API nach einer echten Analyse & Trade-Entscheidung."""
+    """Fragt die Gemini API (mit 3 Versuchen) nach einer Analyse & Trade-Entscheidung."""
     if not GEMINI_API_KEY:
-        return None, "Kein GEMINI_API_KEY hinterlegt – nutze einfache Trend-Regel."
+        return fallback_decision(market, fng, state), "Kein GEMINI_API_KEY hinterlegt."
 
     prompt = f"""
-Du bist ein disziplinierter, analytischer Krypto-Paper-Trading-Agent (Revolut X, Maker Limit-Orders mit 0 % Gebühr).
-Analysiere die folgenden Marktdaten und entscheide smart, ob wir heute eine Limit-Order platzieren sollen (Kaufen, Verkaufen oder Halten).
+Du bist ein aktiver, analytischer Krypto-Paper-Trading-Agent (Revolut X, Maker Limit-Orders mit 0 % Gebühr).
+Es ist ein Probelauf mit Spielgeld: Ziel ist es, echte Marktchancen (starke Trends oder extreme Marktstimmung) aktiv mit kleinen Test-Orders auszuprobieren, statt nur untätig abzuwarten.
 
 MARKTDATEN (EUR):
 {json.dumps(market, indent=2)}
@@ -110,9 +147,9 @@ AKTUELLES DEPOT:
 - Offene Limit-Orders: {json.dumps(state['open_orders'])}
 
 REGELN:
-- Maximal 1 neue Aktion pro Tag (oder HOLD).
+- Maximal 1 neue Aktion pro Tag (BUY, SELL oder HOLD).
 - Ordergröße zwischen 30 und 60 EUR (nur wenn genug Cash bei BUY bzw. genug Coin-Wert bei SELL da ist).
-- Vermeide blinde Panik-Käufe und unnötige Trades. Denke in Chance/Risiko.
+- Wenn wir noch viel freies Cash haben und der Fear & Greed Index extrem niedrig ist (< 25) ODER ein Coin einen klaren 7-Tage-Trend zeigt (> +3%), bevorzuge einen kleinen BUY statt nur HOLD.
 
 Antworte AUSSCHLIESSLICH als gültiges JSON-Objekt in diesem Format:
 {{
@@ -125,7 +162,7 @@ Antworte AUSSCHLIESSLICH als gültiges JSON-Objekt in diesem Format:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
     }
     req = urllib.request.Request(
         url,
@@ -133,13 +170,29 @@ Antworte AUSSCHLIESSLICH als gültiges JSON-Objekt in diesem Format:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-            text = res["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(text), None
-    except Exception as e:
-        return None, f"Gemini-API-Fehler: {e}"
+
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                text = res["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text), None
+        except urllib.error.HTTPError as e:
+            last_err = f"HTTP-Fehler {e.code}: {e.reason}"
+            if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(5 * attempt)
+                continue
+            break
+        except Exception as e:
+            last_err = str(e)
+            if attempt < 3:
+                time.sleep(5 * attempt)
+                continue
+            break
+
+    # Falls alle 3 Versuche fehlschlagen -> Fallback-Regel nutzen
+    return fallback_decision(market, fng, state), f"Gemini-API-Fehler nach 3 Versuchen: {last_err}"
 
 
 def run():
@@ -172,9 +225,12 @@ def run():
             still_open.append(o)
     state["open_orders"] = still_open
 
-    # 2. KI-Analyse einholen
+    # 2. KI-Analyse (oder Fallback) einholen
     decision, ai_err = ask_gemini_ai(market, fng, state)
     reasoning = ""
+    if ai_err:
+        events.append(f"Hinweis: {ai_err}")
+
     if decision:
         reasoning = decision.get("reasoning", "")
         action = decision.get("action", "HOLD")
@@ -188,19 +244,19 @@ def run():
         if action == "BUY" and coin in market and avail_cash >= eur_amt:
             limit_p = round(market[coin]["price"] * (1.0 - LIMIT_DISCOUNT), 4)
             state["open_orders"].append({"side": "BUY", "coin": coin, "eur_amount": eur_amt, "limit_price": limit_p})
-            events.append(f"KI-ORDER: BUY {coin} fuer {eur_amt:.2f} EUR zu {limit_p:.2f} (Maker, 0 % Gebuehr)")
+            events.append(f"ORDER: BUY {coin} fuer {eur_amt:.2f} EUR zu {limit_p:.2f} (Maker, 0 % Gebuehr)")
         elif action == "SELL" and coin in market:
             coin_val = state["holdings"].get(coin, 0.0) * market[coin]["price"]
             if coin_val >= eur_amt:
                 limit_p = round(market[coin]["price"] * (1.0 + LIMIT_DISCOUNT), 4)
                 state["open_orders"].append({"side": "SELL", "coin": coin, "eur_amount": eur_amt, "limit_price": limit_p})
-                events.append(f"KI-ORDER: SELL {coin} fuer {eur_amt:.2f} EUR zu {limit_p:.2f} (Maker, 0 % Gebuehr)")
+                events.append(f"ORDER: SELL {coin} fuer {eur_amt:.2f} EUR zu {limit_p:.2f} (Maker, 0 % Gebuehr)")
             else:
-                events.append(f"KI wollte {coin} verkaufen, aber Bestand zu gering -> HOLD")
+                events.append(f"Wollte {coin} verkaufen, aber Bestand zu gering -> HOLD")
         else:
-            events.append("KI-Entscheidung heute: HOLD (abwarten)")
+            events.append("Entscheidung heute: HOLD (abwarten)")
     else:
-        reasoning = ai_err or "Keine KI-Antwort erhalten."
+        reasoning = ai_err or "Keine Antwort erhalten."
 
     save_state(state)
 
