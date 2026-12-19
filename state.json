@@ -1,5 +1,5 @@
 {
-  "day": 10,
+  "day": 11,
   "start_date": "2026-12-17",
   "start_eur": 300.0,
   "cash_eur": 300.0,
@@ -17,6 +17,12 @@
       "coin": "LINK",
       "eur_amount": 50.0,
       "limit_price": 7.2464
+    },
+    {
+      "side": "BUY",
+      "coin": "ETH",
+      "eur_amount": 50.0,
+      "limit_price": 1470.8242
     }
   ],
   "benchmark": {
